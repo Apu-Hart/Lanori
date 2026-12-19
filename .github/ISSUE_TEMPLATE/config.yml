@@ -1,0 +1,4 @@
+contact_links:
+  - name: 私密安全报告
+    url: https://github.com/Apu-Hart/TerraLink/security/advisories/new
+    about: 私下报告安全问题

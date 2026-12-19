@@ -1,0 +1,20 @@
+name: 问题反馈
+description: 报告闪退、显示异常或联机故障
+body:
+  - type: markdown
+    attributes:
+      value: 分享日志或截图前, 请遮盖邀请码、IP 和端口、账户名、本机路径和身份信息, 请勿上传配置数据库或密钥
+  - type: input
+    id: versions
+    attributes:
+      label: 版本
+      description: 请填写 Lanori、Windows 版本, 联机问题也请填写 Minecraft 版本和加载器
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤和实际结果
+      description: 联机问题请说明发生在房主端还是房客端, 可附经过脱敏的相关日志片段
+    validations:
+      required: true

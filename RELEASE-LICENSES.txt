@@ -1,0 +1,13 @@
+Lanori
+Maintained by Apu-Hart
+
+Lanori is based on Terracotta. Its Windows distribution includes a modified
+EasyTier Core and CLI and the Lanori Sans font under the SIL OFL 1.1.
+
+This folder contains the upstream licenses and, in the Windows release,
+licenses.zip provides the notices and license texts for the distributed
+desktop, runtime and font components.
+
+Choose the release that matches this executable's version. Its release notes
+link to the complete corresponding source and the separate license archive.
+https://github.com/Apu-Hart/Lanori/releases
