@@ -1,0 +1,45 @@
+name: Lanori CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
+        id: msys
+        with:
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-clang mingw-w64-x86_64-protobuf
+      - name: Build, test, and audit Windows x64
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: |
+          $logDir = Join-Path $env:RUNNER_TEMP 'lanori-ci-logs'
+          New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+          $logFile = Join-Path $logDir 'build-windows.log'
+          & ./.github/scripts/build-windows.ps1 -MsysRoot $env:MSYS_ROOT *>&1 | Tee-Object -FilePath $logFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Join-Path $env:RUNNER_TEMP 'lanori-build/desktop/release/lanori.exe'
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $exe).Length
+          "lanori.exe size=$size sha256=$hash" | Set-Content -LiteralPath (Join-Path $logDir 'build-summary.txt') -Encoding utf8NoBOM
+      - name: Upload CI build logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lanori-ci-windows-logs
+          path: ${{ runner.temp }}/lanori-ci-logs
+          if-no-files-found: warn
+          retention-days: 7

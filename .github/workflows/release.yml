@@ -1,0 +1,144 @@
+name: Lanori Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (defaults to current tag or v<Cargo.toml version>)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lanori-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Validate release tag and version
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $version = (Get-Content -LiteralPath Cargo.toml |
+              Select-String '^version = "([^"]+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') {
+              $env:GITHUB_REF_NAME
+          } elseif ($env:INPUT_TAG) {
+              $env:INPUT_TAG.Trim()
+          } else {
+              "v$version"
+          }
+          if ($tag -cne "v$version") {
+              throw "Tag '$tag' does not match Cargo.toml version 'v$version'."
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $epoch = git show -s --format=%ct HEAD
+          if ($LASTEXITCODE -ne 0 -or $epoch -notmatch '^[0-9]+$') { throw 'Could not read commit timestamp.' }
+          "SOURCE_DATE_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
+        id: msys
+        with:
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-clang mingw-w64-x86_64-protobuf
+
+      - name: Build, test, and audit Windows x64
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: ./.github/scripts/build-windows.ps1 -MsysRoot $env:MSYS_ROOT
+
+      - name: Package GitHub Release artifacts
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $buildRoot = Join-Path $env:RUNNER_TEMP 'lanori-build'
+          $outDir = Join-Path $env:RUNNER_TEMP 'lanori-release'
+          if (Test-Path -LiteralPath $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+          $exeName = "Lanori-$($env:VERSION)-win-x64.exe"
+          $sourceName = "Lanori-$($env:VERSION)-source.zip"
+          $licensesName = "Lanori-$($env:VERSION)-licenses.zip"
+          $sumsName = "Lanori-$($env:VERSION)-SHA256SUMS.txt"
+
+          Copy-Item -LiteralPath (Join-Path $buildRoot 'desktop/release/lanori.exe') -Destination (Join-Path $outDir $exeName)
+          Copy-Item -LiteralPath (Join-Path $buildRoot 'licenses.zip') -Destination (Join-Path $outDir $licensesName)
+          git archive --format=zip --prefix="Lanori-$($env:VERSION)-source/" -o (Join-Path $outDir $sourceName) HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Source archive generation failed.' }
+
+          $files = @($exeName, $sourceName, $licensesName) | Sort-Object
+          $lines = foreach ($name in $files) {
+              $full = Join-Path $outDir $name
+              $hash = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$hash  $name"
+          }
+          [IO.File]::WriteAllText((Join-Path $outDir $sumsName), ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+
+          $exeHash = (Get-FileHash -LiteralPath (Join-Path $outDir $exeName) -Algorithm SHA256).Hash.ToLowerInvariant()
+          $commit = (git rev-parse --short HEAD).Trim()
+          $notes = @(
+              "Lanori $($env:TAG) Windows x64 构建发布。"
+              ""
+              "本次发布对应 Lanori 新仓库的首次源码上传、首次 GitHub Actions 干净环境自动构建与首次 GitHub Release。"
+              ""
+              "### 发行说明"
+              "- 支持平台：Windows 10 / 11 x64（无 TUN 模式运行，无需额外安装 Npcap、WinDivert 或 Wintun）"
+              "- 包含完整可公开源码包、随附定制 EasyTier 内核构建产物及全部第三方许可证归档"
+              "- 本次为标准 GitHub Release 发行，未修改线上 Cloudflare R2 更新通道与既有签名清单"
+              "- 源码提交：``$commit``"
+              ""
+              "### 附件与校验"
+              "- ``$exeName``（SHA-256：``$exeHash``）"
+              "- ``$sourceName``（对应完整源码归档）"
+              "- ``$licensesName``（全部上游与依赖许可证正文）"
+              "- ``$sumsName``（全部附件 SHA-256 校验文件）"
+          ) -join "`n"
+          [IO.File]::WriteAllText((Join-Path $buildRoot 'release-notes.md'), $notes, [Text.UTF8Encoding]::new($false))
+
+      - name: Upload Release build artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lanori-release-${{ steps.meta.outputs.tag }}
+          path: ${{ runner.temp }}/lanori-release
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outDir = Join-Path $env:RUNNER_TEMP 'lanori-release'
+          $notesPath = Join-Path $env:RUNNER_TEMP 'lanori-build/release-notes.md'
+          $assets = Get-ChildItem -LiteralPath $outDir -File | Sort-Object Name | ForEach-Object { $_.FullName }
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -eq 0) {
+              throw "Release $($env:TAG) already exists; refusing to overwrite."
+          }
+          gh release create $env:TAG @assets `
+              --repo $env:GITHUB_REPOSITORY `
+              --title "Lanori $($env:TAG)" `
+              --notes-file $notesPath
+          if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
